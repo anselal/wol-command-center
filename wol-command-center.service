@@ -1,0 +1,12 @@
+[Unit]
+Description=WakeOnLan Command Center
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/anselal/projects/wol-command-center
+ExecStart=/home/anselal/projects/wol-command-center/.venv/bin/python main.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
