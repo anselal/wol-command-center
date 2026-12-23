@@ -50,6 +50,9 @@
         const PowerIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M5.636 5.636a9 9 0 1012.728 0M12 3v9" /></svg>;
         const TrashIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" /></svg>;
         const PencilIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" /></svg>;
+        const LogIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" /></svg>;
+        const RefreshIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>;
+        const XMarkIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>;
 
         function App() {
             const [machines, setMachines] = useState([]);
@@ -59,29 +62,96 @@
             const [editingId, setEditingId] = useState(null); // null = adding mode
             const [formData, setFormData] = useState({ name: "", ip: "", mac: "", user: "" });
 
+            // Wake All State
+            const [isWakingAll, setIsWakingAll] = useState(false);
+
+            // Logs & Schedule State
+            const [isLogsOpen, setIsLogsOpen] = useState(false);
+            const [logs, setLogs] = useState([]);
+            const [logCounts, setLogCounts] = useState({ ERROR: 0, WARNING: 0 });
+            const [logFilter, setLogFilter] = useState("ALL");
+            const [isLoadingLogs, setIsLoadingLogs] = useState(false);
+            const [scheduleInfo, setScheduleInfo] = useState({ times: [], next_run: null });
+
             useEffect(() => {
                 fetchMachines();
                 const interval = setInterval(fetchMachines, 3000);
                 return () => clearInterval(interval);
             }, []);
 
+            useEffect(() => {
+                fetchLogs(logFilter);
+                const interval = setInterval(() => fetchLogs(logFilter), 15000);
+                return () => clearInterval(interval);
+            }, [logFilter]);
+
             const fetchMachines = async () => {
                 try {
                     const res = await axios.get('/api/machines');
-                    // Only update if not currently editing (to prevent inputs jumping)
                     if (!isModalOpen) setMachines(res.data);
                 } catch (err) { console.error(err); }
             };
 
+            const fetchLogs = async (filterOverride) => {
+                const activeFilter = filterOverride !== undefined ? filterOverride : logFilter;
+                try {
+                    const res = await axios.get('/api/logs', {
+                        params: { level: activeFilter, limit: 200 }
+                    });
+                    setLogs(res.data.logs || []);
+                    setLogCounts(res.data.counts || { ERROR: 0, WARNING: 0 });
+                    if (res.data.schedule) setScheduleInfo(res.data.schedule);
+                } catch (err) {
+                    console.error("Failed to fetch logs:", err);
+                }
+            };
+
+            const sleepingMachines = machines.filter(m => m.status !== 'online' && m.mac);
+
             const sendWake = async (mac, name, currentStatus) => {
-                // Feature 2: Double check logic, though button is disabled visually
                 if (currentStatus === 'online' || !mac) return;
 
                 try {
                     await axios.post('/api/wake', { mac });
                     alert(`⚡ Signal sent to ${name}`);
                 } catch (err) {
-                    alert("Failed to send packet");
+                    const msg = err.response?.data?.error || "Failed to send packet";
+                    alert(msg);
+                    fetchLogs(logFilter);
+                }
+            };
+
+            const wakeAllSleeping = async () => {
+                if (sleepingMachines.length === 0 || isWakingAll) return;
+                if (!confirm(`Send Wake-on-LAN packet to ${sleepingMachines.length} sleeping machine(s)?`)) return;
+
+                setIsWakingAll(true);
+                try {
+                    const res = await axios.post('/api/wake-all');
+                    alert(`⚡ ${res.data.message}`);
+                } catch (err) {
+                    const msg = err.response?.data?.message || err.response?.data?.error || "Failed to send wake-all packets.";
+                    alert(msg);
+                } finally {
+                    setIsWakingAll(false);
+                    fetchLogs(logFilter);
+                    fetchMachines();
+                }
+            };
+
+            const openLogsModal = () => {
+                setIsLogsOpen(true);
+                setIsLoadingLogs(true);
+                fetchLogs(logFilter).finally(() => setIsLoadingLogs(false));
+            };
+
+            const handleClearLogs = async () => {
+                if (!confirm("Clear all stored error and warning logs?")) return;
+                try {
+                    await axios.delete('/api/logs');
+                    fetchLogs(logFilter);
+                } catch (err) {
+                    alert("Failed to clear logs.");
                 }
             };
 
@@ -124,24 +194,74 @@
 
                 setIsModalOpen(false);
                 fetchMachines();
+                fetchLogs(logFilter);
             };
+
+            const totalAlerts = (logCounts.ERROR || 0) + (logCounts.WARNING || 0);
 
             return (
                 <div className="pb-20">
-                    <div className="flex items-center justify-between mb-8 sticky top-0 bg-slate-900/90 backdrop-blur-md py-4 z-10 border-b border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-4 mb-8 sticky top-0 bg-slate-900/90 backdrop-blur-md py-4 z-10 border-b border-slate-800">
                         <div>
                             <h1 className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-emerald-400">
                                 WoL Dashboard
                             </h1>
+                            {scheduleInfo.times.length > 0 && (
+                                <p className="text-xs text-slate-400 mt-1">
+                                    Auto-wake: {scheduleInfo.times.join(' · ')}
+                                    {scheduleInfo.next_run && (
+                                        <span className="text-slate-500"> (next: {scheduleInfo.next_run})</span>
+                                    )}
+                                </p>
+                            )}
                         </div>
-                        <button onClick={openAddModal} className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg font-medium transition-colors shadow-lg shadow-emerald-900/20 text-sm">
-                            + Add Machine
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                onClick={openLogsModal}
+                                className="relative bg-slate-800 hover:bg-slate-700 text-slate-200 px-3.5 py-2 rounded-lg font-medium transition-colors border border-slate-700 text-sm flex items-center gap-2"
+                            >
+                                <LogIcon />
+                                Logs
+                                {totalAlerts > 0 && (
+                                    <span className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full leading-none ${
+                                        logCounts.ERROR > 0
+                                            ? 'bg-rose-600 text-white'
+                                            : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                                    }`}>
+                                        {logCounts.ERROR > 0 ? logCounts.ERROR : logCounts.WARNING}
+                                    </span>
+                                )}
+                            </button>
+                            <button
+                                onClick={wakeAllSleeping}
+                                disabled={sleepingMachines.length === 0 || isWakingAll}
+                                className={`px-4 py-2 rounded-lg font-medium transition-colors text-sm flex items-center gap-2 ${
+                                    sleepingMachines.length === 0 || isWakingAll
+                                        ? 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
+                                        : 'bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-900/20 active:scale-95'
+                                }`}
+                            >
+                                <PowerIcon />
+                                {isWakingAll ? 'Waking...' : `Wake All (${sleepingMachines.length})`}
+                            </button>
+                            <button
+                                onClick={openAddModal}
+                                className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg font-medium transition-colors shadow-lg shadow-emerald-900/20 text-sm"
+                            >
+                                + Add Machine
+                            </button>
+                        </div>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                         {machines.map(m => {
                             const isWakeDisabled = m.status === 'online' || !m.mac;
+                            const statusDotClass = m.status === 'online'
+                                ? 'bg-emerald-500'
+                                : (m.status === 'error' ? 'bg-amber-500' : 'bg-rose-500');
+                            const statusTextClass = m.status === 'online'
+                                ? 'text-emerald-500'
+                                : (m.status === 'error' ? 'text-amber-500' : 'text-rose-500');
 
                             return (
                                 <div key={m.id} className={`
@@ -159,9 +279,9 @@
                                         <div className="flex flex-col items-end gap-1">
                                             <div className="flex h-3 w-3 relative">
                                                 {m.status === 'online' && <span className="animate-ping-slow absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>}
-                                                <span className={`relative inline-flex rounded-full h-3 w-3 ${m.status === 'online' ? 'bg-emerald-500' : 'bg-rose-500'}`}></span>
+                                                <span className={`relative inline-flex rounded-full h-3 w-3 ${statusDotClass}`}></span>
                                             </div>
-                                            <span className={`text-[10px] font-bold uppercase tracking-wider ${m.status === 'online' ? 'text-emerald-500' : 'text-rose-500'}`}>{m.status}</span>
+                                            <span className={`text-[10px] font-bold uppercase tracking-wider ${statusTextClass}`}>{m.status}</span>
                                         </div>
                                     </div>
 
@@ -206,7 +326,7 @@
                         })}
                     </div>
 
-                    {/* Modal */}
+                    {/* Add / Edit Modal */}
                     {isModalOpen && (
                         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 modal-backdrop">
                             <div className="bg-slate-800 rounded-2xl shadow-2xl w-full max-w-md border border-slate-700 p-6 animate-[fadeIn_0.2s_ease-out]">
@@ -235,6 +355,98 @@
                                         <button type="submit" className="flex-1 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium">Save</button>
                                     </div>
                                 </form>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Logs Modal */}
+                    {isLogsOpen && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 modal-backdrop">
+                            <div className="bg-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col border border-slate-700 p-6">
+                                <div className="flex items-center justify-between mb-4">
+                                    <div>
+                                        <h2 className="text-xl font-bold">System Logs</h2>
+                                        <p className="text-xs text-slate-400 mt-0.5">
+                                            Showing latest errors and warnings from <span className="font-mono text-slate-300">wol_errors.log</span>
+                                        </p>
+                                    </div>
+                                    <button
+                                        onClick={() => setIsLogsOpen(false)}
+                                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+                                    >
+                                        <XMarkIcon />
+                                    </button>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-700">
+                                    <div className="flex items-center gap-1.5">
+                                        {[
+                                            { key: "ALL", label: `All (${totalAlerts})` },
+                                            { key: "ERROR", label: `Errors (${logCounts.ERROR || 0})` },
+                                            { key: "WARNING", label: `Warnings (${logCounts.WARNING || 0})` }
+                                        ].map(tab => (
+                                            <button
+                                                key={tab.key}
+                                                onClick={() => setLogFilter(tab.key)}
+                                                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                                                    logFilter === tab.key
+                                                        ? 'bg-blue-600 text-white'
+                                                        : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-700'
+                                                }`}
+                                            >
+                                                {tab.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            onClick={() => fetchLogs(logFilter)}
+                                            className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors"
+                                        >
+                                            <RefreshIcon />
+                                            Refresh
+                                        </button>
+                                        <button
+                                            onClick={handleClearLogs}
+                                            disabled={totalAlerts === 0}
+                                            className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                                                totalAlerts === 0
+                                                    ? 'bg-slate-900 text-slate-600 cursor-not-allowed border border-slate-700/50'
+                                                    : 'bg-rose-900/40 hover:bg-rose-800/60 text-rose-300 border border-rose-800/50'
+                                            }`}
+                                        >
+                                            <TrashIcon />
+                                            Clear
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="overflow-y-auto flex-1 space-y-2 pr-1 min-h-[200px]">
+                                    {isLoadingLogs ? (
+                                        <p className="text-center text-slate-400 py-12 text-sm">Loading logs...</p>
+                                    ) : logs.length === 0 ? (
+                                        <p className="text-center text-slate-500 py-12 text-sm">No log entries recorded.</p>
+                                    ) : (
+                                        logs.map((entry, idx) => (
+                                            <div
+                                                key={`${entry.timestamp}-${idx}`}
+                                                className="bg-slate-900/80 border border-slate-700/60 rounded-lg p-3 text-xs font-mono"
+                                            >
+                                                <div className="flex items-center gap-2 mb-1">
+                                                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                                        entry.level === 'ERROR'
+                                                            ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                                                            : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                                                    }`}>
+                                                        {entry.level}
+                                                    </span>
+                                                    <span className="text-slate-500">{entry.timestamp}</span>
+                                                </div>
+                                                <pre className="whitespace-pre-wrap break-words text-slate-300">{entry.message}</pre>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
                             </div>
                         </div>
                     )}
