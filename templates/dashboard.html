@@ -44,7 +44,28 @@
     <div id="root" class="max-w-7xl mx-auto"></div>
 
     <script type="text/babel">
-        const { useState, useEffect } = React;
+        const { useState, useEffect, useMemo } = React;
+
+        // --- Helpers ---
+        const isValidMac = (mac) => {
+            if (!mac) return false;
+            const clean = mac.trim();
+            if (clean === '00:00:00:00:00:00') return false;
+            return clean.length >= 17;
+        };
+
+        const compareIp = (a, b) => {
+            const partsA = (a || '').split('.').map(n => parseInt(n, 10));
+            const partsB = (b || '').split('.').map(n => parseInt(n, 10));
+            const isIpv4 = (parts) => parts.length === 4 && parts.every(n => !isNaN(n));
+            if (isIpv4(partsA) && isIpv4(partsB)) {
+                for (let i = 0; i < 4; i++) {
+                    if (partsA[i] !== partsB[i]) return partsA[i] - partsB[i];
+                }
+                return 0;
+            }
+            return (a || '').localeCompare(b || '');
+        };
 
         // --- Icons ---
         const PowerIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M5.636 5.636a9 9 0 1012.728 0M12 3v9" /></svg>;
@@ -52,10 +73,16 @@
         const PencilIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" /></svg>;
         const LogIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" /></svg>;
         const RefreshIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>;
-        const XMarkIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>;
+        const XMarkIcon = ({ className = "w-5 h-5" }) => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className={className}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>;
+        const SearchIcon = () => <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.75} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" /></svg>;
 
         function App() {
             const [machines, setMachines] = useState([]);
+
+            // Search, Filter & Sort State
+            const [statusFilter, setStatusFilter] = useState("ALL");
+            const [searchQuery, setSearchQuery] = useState("");
+            const [sortBy, setSortBy] = useState("name");
 
             // Edit / Add State
             const [isModalOpen, setIsModalOpen] = useState(false);
@@ -88,7 +115,7 @@
             const fetchMachines = async () => {
                 try {
                     const res = await axios.get('/api/machines');
-                    if (!isModalOpen) setMachines(res.data);
+                    setMachines(res.data);
                 } catch (err) { console.error(err); }
             };
 
@@ -106,10 +133,83 @@
                 }
             };
 
-            const sleepingMachines = machines.filter(m => m.status !== 'online' && m.mac);
+            const counts = useMemo(() => {
+                const summary = { total: machines.length, online: 0, offline: 0, error: 0, noMac: 0 };
+                for (const m of machines) {
+                    if (m.status === 'online') summary.online++;
+                    else if (m.status === 'error') summary.error++;
+                    else summary.offline++;
+
+                    if (!isValidMac(m.mac)) summary.noMac++;
+                }
+                return summary;
+            }, [machines]);
+
+            const filteredMachines = useMemo(() => {
+                const query = searchQuery.trim().toLowerCase();
+
+                const filtered = machines.filter(m => {
+                    if (statusFilter === 'online' && m.status !== 'online') return false;
+                    if (statusFilter === 'offline' && m.status !== 'offline') return false;
+                    if (statusFilter === 'error' && m.status !== 'error') return false;
+                    if (statusFilter === 'no-mac' && isValidMac(m.mac)) return false;
+
+                    if (!query) return true;
+                    return (
+                        (m.name || '').toLowerCase().includes(query) ||
+                        (m.ip || '').toLowerCase().includes(query) ||
+                        (m.user || '').toLowerCase().includes(query) ||
+                        (m.mac || '').toLowerCase().includes(query)
+                    );
+                });
+
+                const sorted = [...filtered];
+                sorted.sort((a, b) => {
+                    if (sortBy === 'name') {
+                        return (a.name || '').localeCompare(b.name || '');
+                    }
+                    if (sortBy === 'user') {
+                        return (a.user || '').localeCompare(b.user || '') || (a.name || '').localeCompare(b.name || '');
+                    }
+                    if (sortBy === 'ip') {
+                        return compareIp(a.ip, b.ip);
+                    }
+                    if (sortBy === 'status-online') {
+                        const order = { online: 0, error: 1, offline: 2 };
+                        return (order[a.status] ?? 3) - (order[b.status] ?? 3) || (a.name || '').localeCompare(b.name || '');
+                    }
+                    if (sortBy === 'status-offline') {
+                        const order = { offline: 0, error: 1, online: 2 };
+                        return (order[a.status] ?? 3) - (order[b.status] ?? 3) || (a.name || '').localeCompare(b.name || '');
+                    }
+                    return 0;
+                });
+
+                return sorted;
+            }, [machines, statusFilter, searchQuery, sortBy]);
+
+            const filterTabs = [
+                { key: 'ALL', label: 'All', count: counts.total, dotClass: 'bg-slate-400', activeClass: 'bg-slate-200 text-slate-900 border-slate-200' },
+                { key: 'online', label: 'Online', count: counts.online, dotClass: 'bg-emerald-500', activeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50' },
+                { key: 'offline', label: 'Offline', count: counts.offline, dotClass: 'bg-rose-500', activeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/50' },
+            ];
+            if (counts.error > 0 || statusFilter === 'error') {
+                filterTabs.push({ key: 'error', label: 'Error', count: counts.error, dotClass: 'bg-amber-500', activeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/50' });
+            }
+            if (counts.noMac > 0 || statusFilter === 'no-mac') {
+                filterTabs.push({ key: 'no-mac', label: 'No MAC', count: counts.noMac, dotClass: 'bg-slate-500', activeClass: 'bg-slate-700 text-slate-100 border-slate-500' });
+            }
+
+            const hasActiveFilter = statusFilter !== 'ALL' || searchQuery.trim() !== '';
+            const resetFilters = () => {
+                setStatusFilter('ALL');
+                setSearchQuery('');
+            };
+
+            const sleepingMachines = machines.filter(m => m.status !== 'online' && isValidMac(m.mac));
 
             const sendWake = async (mac, name, currentStatus) => {
-                if (currentStatus === 'online' || !mac) return;
+                if (currentStatus === 'online' || !isValidMac(mac)) return;
 
                 try {
                     await axios.post('/api/wake', { mac });
@@ -201,7 +301,7 @@
 
             return (
                 <div className="pb-20">
-                    <div className="flex flex-wrap items-center justify-between gap-4 mb-8 sticky top-0 bg-slate-900/90 backdrop-blur-md py-4 z-10 border-b border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-4 mb-6 sticky top-0 bg-slate-900/90 backdrop-blur-md py-4 z-10 border-b border-slate-800">
                         <div>
                             <h1 className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-emerald-400">
                                 WoL Dashboard
@@ -253,78 +353,184 @@
                         </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-                        {machines.map(m => {
-                            const isWakeDisabled = m.status === 'online' || !m.mac;
-                            const statusDotClass = m.status === 'online'
-                                ? 'bg-emerald-500'
-                                : (m.status === 'error' ? 'bg-amber-500' : 'bg-rose-500');
-                            const statusTextClass = m.status === 'online'
-                                ? 'text-emerald-500'
-                                : (m.status === 'error' ? 'text-amber-500' : 'text-rose-500');
-
-                            return (
-                                <div key={m.id} className={`
-                                    relative p-5 rounded-xl border transition-all duration-300 group
-                                    ${m.status === 'online'
-                                        ? 'bg-slate-850 border-emerald-500/30 shadow-[0_0_15px_rgba(16,185,129,0.05)]'
-                                        : 'bg-slate-850 border-slate-700/50 opacity-90'}
-                                `}>
-                                    {/* Header: Name & Status */}
-                                    <div className="flex justify-between items-start mb-4">
-                                        <div>
-                                            <h3 className="text-lg font-bold text-slate-100">{m.name}</h3>
-                                            <p className="text-xs text-slate-400 font-mono">{m.ip}</p>
-                                        </div>
-                                        <div className="flex flex-col items-end gap-1">
-                                            <div className="flex h-3 w-3 relative">
-                                                {m.status === 'online' && <span className="animate-ping-slow absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>}
-                                                <span className={`relative inline-flex rounded-full h-3 w-3 ${statusDotClass}`}></span>
-                                            </div>
-                                            <span className={`text-[10px] font-bold uppercase tracking-wider ${statusTextClass}`}>{m.status}</span>
-                                        </div>
-                                    </div>
-
-                                    {/* Details */}
-                                    <div className="space-y-2 mb-6 bg-slate-900/50 p-3 rounded-lg border border-slate-800/50">
-                                        <div className="flex justify-between text-sm">
-                                            <span className="text-slate-500">User</span>
-                                            <span className="text-slate-300 font-medium">{m.user || "—"}</span>
-                                        </div>
-                                        <div className="flex justify-between text-sm">
-                                            <span className="text-slate-500">MAC</span>
-                                            <span className={`font-mono text-xs ${!m.mac ? 'text-rose-400 italic' : 'text-slate-400'}`}>
-                                                {m.mac || "Missing"}
-                                            </span>
-                                        </div>
-                                    </div>
-
-                                    {/* Actions */}
-                                    <div className="flex gap-2">
+                    {/* Filter, Search & Sort Toolbar */}
+                    <div className="mb-6 space-y-3">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                            {/* Summary & Status Filter Pills */}
+                            <div className="flex flex-wrap items-center gap-2">
+                                {filterTabs.map(tab => {
+                                    const isActive = statusFilter === tab.key;
+                                    return (
                                         <button
-                                            onClick={() => sendWake(m.mac, m.name, m.status)}
-                                            disabled={isWakeDisabled}
-                                            className={`
-                                                w-full py-2.5 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition-all
-                                                ${isWakeDisabled
-                                                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-50'
-                                                    : 'bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-900/20 active:scale-95 cursor-pointer'}
-                                            `}
+                                            key={tab.key}
+                                            onClick={() => setStatusFilter(tab.key)}
+                                            className={`px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-2 transition-colors ${
+                                                isActive
+                                                    ? tab.activeClass
+                                                    : 'bg-slate-850 text-slate-300 border-slate-700/70 hover:bg-slate-800 hover:border-slate-600'
+                                            }`}
                                         >
-                                            <PowerIcon />
-                                            {m.status === 'online' ? 'System Online' : (!m.mac ? 'No MAC' : 'Wake Up')}
+                                            <span className={`w-2 h-2 rounded-full ${tab.dotClass}`}></span>
+                                            <span>{tab.label}</span>
+                                            <span className={`px-1.5 py-0.5 rounded-md text-[11px] font-bold leading-none ${
+                                                isActive ? 'bg-black/20' : 'bg-slate-900/70 text-slate-400'
+                                            }`}>
+                                                {tab.count}
+                                            </span>
                                         </button>
-                                        <button onClick={() => openEditModal(m)} className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-blue-400 border border-slate-700 transition-colors">
-                                            <PencilIcon />
+                                    );
+                                })}
+                            </div>
+
+                            {/* Search & Sort Controls */}
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                <div className="relative flex-1 sm:w-64 lg:w-72">
+                                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none">
+                                        <SearchIcon />
+                                    </span>
+                                    <input
+                                        type="text"
+                                        value={searchQuery}
+                                        onChange={e => setSearchQuery(e.target.value)}
+                                        onKeyDown={e => { if (e.key === 'Escape') setSearchQuery(''); }}
+                                        placeholder="Search name, IP, user, MAC..."
+                                        className="w-full bg-slate-850 border border-slate-700 rounded-lg pl-9 pr-8 py-2 text-sm text-slate-200 placeholder-slate-500 focus:border-blue-500 focus:outline-none transition-colors"
+                                    />
+                                    {searchQuery && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setSearchQuery('')}
+                                            aria-label="Clear search"
+                                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 transition-colors"
+                                        >
+                                            <XMarkIcon className="w-4 h-4" />
                                         </button>
-                                        <button onClick={() => handleDelete(m.id)} className="p-2 rounded-lg bg-slate-800 hover:bg-rose-900/30 text-slate-400 hover:text-rose-400 border border-slate-700 transition-colors">
-                                            <TrashIcon />
-                                        </button>
-                                    </div>
+                                    )}
                                 </div>
-                            );
-                        })}
+                                <select
+                                    value={sortBy}
+                                    onChange={e => setSortBy(e.target.value)}
+                                    aria-label="Sort machines"
+                                    className="bg-slate-850 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-300 focus:border-blue-500 focus:outline-none cursor-pointer"
+                                >
+                                    <option value="name">Sort: Name</option>
+                                    <option value="status-online">Sort: Online first</option>
+                                    <option value="status-offline">Sort: Offline first</option>
+                                    <option value="ip">Sort: IP address</option>
+                                    <option value="user">Sort: User</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        {hasActiveFilter && (
+                            <div className="flex items-center justify-between text-xs text-slate-400 px-0.5">
+                                <span>
+                                    Showing <span className="text-slate-200 font-semibold">{filteredMachines.length}</span> of{' '}
+                                    <span className="text-slate-200 font-semibold">{counts.total}</span> machines
+                                </span>
+                                <button
+                                    onClick={resetFilters}
+                                    className="text-blue-400 hover:text-blue-300 font-medium transition-colors"
+                                >
+                                    Reset filters
+                                </button>
+                            </div>
+                        )}
                     </div>
+
+                    {filteredMachines.length === 0 ? (
+                        <div className="bg-slate-850 border border-dashed border-slate-700 rounded-xl p-12 text-center">
+                            {machines.length === 0 ? (
+                                <p className="text-slate-400 text-sm">
+                                    No machines configured yet. Click <span className="text-emerald-400 font-medium">+ Add Machine</span> to get started.
+                                </p>
+                            ) : (
+                                <div className="space-y-3">
+                                    <p className="text-slate-400 text-sm">No machines match your current filter or search.</p>
+                                    <button
+                                        onClick={resetFilters}
+                                        className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 text-xs font-medium transition-colors"
+                                    >
+                                        Reset filters
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+                            {filteredMachines.map(m => {
+                                const hasValidMac = isValidMac(m.mac);
+                                const isWakeDisabled = m.status === 'online' || !hasValidMac;
+                                const statusDotClass = m.status === 'online'
+                                    ? 'bg-emerald-500'
+                                    : (m.status === 'error' ? 'bg-amber-500' : 'bg-rose-500');
+                                const statusTextClass = m.status === 'online'
+                                    ? 'text-emerald-500'
+                                    : (m.status === 'error' ? 'text-amber-500' : 'text-rose-500');
+
+                                return (
+                                    <div key={m.id} className={`
+                                        relative p-5 rounded-xl border transition-all duration-300 group
+                                        ${m.status === 'online'
+                                            ? 'bg-slate-850 border-emerald-500/30 shadow-[0_0_15px_rgba(16,185,129,0.05)]'
+                                            : 'bg-slate-850 border-slate-700/50 opacity-90'}
+                                    `}>
+                                        {/* Header: Name & Status */}
+                                        <div className="flex justify-between items-start mb-4">
+                                            <div>
+                                                <h3 className="text-lg font-bold text-slate-100">{m.name}</h3>
+                                                <p className="text-xs text-slate-400 font-mono">{m.ip}</p>
+                                            </div>
+                                            <div className="flex flex-col items-end gap-1">
+                                                <div className="flex h-3 w-3 relative">
+                                                    {m.status === 'online' && <span className="animate-ping-slow absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>}
+                                                    <span className={`relative inline-flex rounded-full h-3 w-3 ${statusDotClass}`}></span>
+                                                </div>
+                                                <span className={`text-[10px] font-bold uppercase tracking-wider ${statusTextClass}`}>{m.status}</span>
+                                            </div>
+                                        </div>
+
+                                        {/* Details */}
+                                        <div className="space-y-2 mb-6 bg-slate-900/50 p-3 rounded-lg border border-slate-800/50">
+                                            <div className="flex justify-between text-sm">
+                                                <span className="text-slate-500">User</span>
+                                                <span className="text-slate-300 font-medium">{m.user || "—"}</span>
+                                            </div>
+                                            <div className="flex justify-between text-sm">
+                                                <span className="text-slate-500">MAC</span>
+                                                <span className={`font-mono text-xs ${!hasValidMac ? 'text-rose-400 italic' : 'text-slate-400'}`}>
+                                                    {m.mac || "Missing"}
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        {/* Actions */}
+                                        <div className="flex gap-2">
+                                            <button
+                                                onClick={() => sendWake(m.mac, m.name, m.status)}
+                                                disabled={isWakeDisabled}
+                                                className={`
+                                                    w-full py-2.5 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition-all
+                                                    ${isWakeDisabled
+                                                        ? 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-50'
+                                                        : 'bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-900/20 active:scale-95 cursor-pointer'}
+                                                `}
+                                            >
+                                                <PowerIcon />
+                                                {m.status === 'online' ? 'System Online' : (!hasValidMac ? 'No MAC' : 'Wake Up')}
+                                            </button>
+                                            <button onClick={() => openEditModal(m)} className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-blue-400 border border-slate-700 transition-colors">
+                                                <PencilIcon />
+                                            </button>
+                                            <button onClick={() => handleDelete(m.id)} className="p-2 rounded-lg bg-slate-800 hover:bg-rose-900/30 text-slate-400 hover:text-rose-400 border border-slate-700 transition-colors">
+                                                <TrashIcon />
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
 
                     {/* Add / Edit Modal */}
                     {isModalOpen && (
